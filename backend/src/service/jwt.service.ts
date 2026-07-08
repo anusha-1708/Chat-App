@@ -39,7 +39,9 @@ export class AppJwtService {
     );
   }
 
-  signRefreshToken(payload: Omit<RefreshTokenPayload, 'type' | 'iat' | 'exp'>): string {
+  signRefreshToken(
+    payload: Omit<RefreshTokenPayload, 'type' | 'iat' | 'exp'>,
+  ): string {
     return this.jwtService.sign(
       { ...payload, type: 'refresh' },
       {

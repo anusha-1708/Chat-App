@@ -40,7 +40,10 @@ export class AuthService {
     return bcrypt.hash(password, 10);
   }
 
-  private async verifyPassword(plain: string, hashed: string): Promise<boolean> {
+  private async verifyPassword(
+    plain: string,
+    hashed: string,
+  ): Promise<boolean> {
     return bcrypt.compare(plain, hashed);
   }
 
@@ -89,7 +92,9 @@ export class AuthService {
 
     if (existing) {
       throw new ConflictException(
-        existing.email === dto.email ? 'Email already in use' : 'Username already taken',
+        existing.email === dto.email
+          ? 'Email already in use'
+          : 'Username already taken',
       );
     }
 
@@ -103,14 +108,19 @@ export class AuthService {
     });
 
     const sessionId = randomUUID();
-    const { accessToken, refreshToken } = this.generateSessionTokens(user, sessionId);
+    const { accessToken, refreshToken } = this.generateSessionTokens(
+      user,
+      sessionId,
+    );
     await this.storeRefreshSession(user.id, sessionId, refreshToken);
 
     return { accessToken, refreshToken, user };
   }
 
   async login(dto: LoginDto) {
-    const user = await this.prisma.user.findUnique({ where: { email: dto.email } });
+    const user = await this.prisma.user.findUnique({
+      where: { email: dto.email },
+    });
 
     if (!user || !(await this.verifyPassword(dto.password, user.password))) {
       throw new UnauthorizedException('Invalid email or password');
@@ -136,9 +146,12 @@ export class AuthService {
     try {
       payload = this.jwtService.verifyRefreshToken(refreshToken);
     } catch (err) {
-      const isExpired = err instanceof Error && err.name === 'TokenExpiredError';
+      const isExpired =
+        err instanceof Error && err.name === 'TokenExpiredError';
       throw new UnauthorizedException(
-        isExpired ? 'Refresh token has expired. Please log in again.' : 'Invalid refresh token.',
+        isExpired
+          ? 'Refresh token has expired. Please log in again.'
+          : 'Invalid refresh token.',
       );
     }
 
@@ -158,7 +171,9 @@ export class AuthService {
     if (this.hashToken(refreshToken) !== session.tokenHash) {
       // token reuse detected — delete session to protect the user
       await this.redis.del(this.sessionKey(userId, sessionId));
-      throw new UnauthorizedException('Refresh token reuse detected. Session revoked.');
+      throw new UnauthorizedException(
+        'Refresh token reuse detected. Session revoked.',
+      );
     }
 
     const user = await this.prisma.user.findUnique({

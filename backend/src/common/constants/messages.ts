@@ -1,6 +1,7 @@
 export const Messages = {
   GENERAL: {
-    INTERNAL_SERVER_ERROR: 'An unexpected error occurred. Please try again later.',
+    INTERNAL_SERVER_ERROR:
+      'An unexpected error occurred. Please try again later.',
     NOT_FOUND: 'The requested resource was not found.',
     BAD_REQUEST: 'Invalid request data.',
     UNAUTHORIZED: 'You are not authorized to perform this action.',
