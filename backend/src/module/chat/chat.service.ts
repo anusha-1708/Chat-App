@@ -75,7 +75,9 @@ export class ChatService {
       select: { id: true, lastReadMessageId: true },
     });
     if (!participant) {
-      throw new ForbiddenException('You are not a participant in this conversation');
+      throw new ForbiddenException(
+        'You are not a participant in this conversation',
+      );
     }
     return participant;
   }
@@ -159,7 +161,11 @@ export class ChatService {
     return { conversation, messages };
   }
 
-  async addMembers(conversationId: string, currentUserId: string, userIds: string[]) {
+  async addMembers(
+    conversationId: string,
+    currentUserId: string,
+    userIds: string[],
+  ) {
     await this.assertAdmin(conversationId, currentUserId);
 
     const conversation = await this.prisma.conversation.findUnique({
@@ -168,7 +174,9 @@ export class ChatService {
 
     if (!conversation) throw new NotFoundException('Conversation not found');
     if (conversation.type !== 'GROUP') {
-      throw new BadRequestException('Members can only be added to group conversations');
+      throw new BadRequestException(
+        'Members can only be added to group conversations',
+      );
     }
 
     const existing = await this.prisma.conversationParticipant.findMany({
@@ -193,7 +201,11 @@ export class ChatService {
     }
 
     await this.prisma.conversationParticipant.createMany({
-      data: newUserIds.map((userId) => ({ conversationId, userId, role: 'MEMBER' })),
+      data: newUserIds.map((userId) => ({
+        conversationId,
+        userId,
+        role: 'MEMBER',
+      })),
     });
 
     return { added: newUserIds };
@@ -214,7 +226,11 @@ export class ChatService {
     });
   }
 
-  async getConversationMessages(conversationId: string, limit = 50, cursor?: string) {
+  async getConversationMessages(
+    conversationId: string,
+    limit = 50,
+    cursor?: string,
+  ) {
     const messages = await this.prisma.message.findMany({
       where: { conversationId },
       orderBy: { createdAt: 'desc' },
@@ -245,6 +261,10 @@ export class ChatService {
       data: { lastReadMessageId: latestMessage.id },
     });
 
-    return { conversationId, readerId: userId, lastReadMessageId: latestMessage.id };
+    return {
+      conversationId,
+      readerId: userId,
+      lastReadMessageId: latestMessage.id,
+    };
   }
 }

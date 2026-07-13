@@ -9,7 +9,7 @@ import {
   WsException,
 } from '@nestjs/websockets';
 import { Logger, UsePipes, ValidationPipe } from '@nestjs/common';
-import { Server, Socket } from 'socket.io';
+import { DefaultEventsMap, Server, Socket } from 'socket.io';
 import { AppJwtService } from '../../service/jwt.service';
 import { ChatService } from './chat.service';
 import { SendMessageDto } from './dto/send-message.dto';
@@ -63,6 +63,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
       tokenExp * 1000 - Date.now(),
       ChatGateway.MAX_SESSION_MS,
     );
+
     client.data.refreshTimer = setTimeout(() => {
       client.emit('token_refresh_required', {
         message: 'Session expiring. Refresh your token and reconnect.',
@@ -71,13 +72,21 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }, delay);
   }
 
-  // ── Lifecycle ────────────────────────────────────────────────────────────────
+  private getUserId(client: AuthenticatedSocket): string {
+    const userId = client.data.userId;
+    if (!userId) {
+      throw new WsException('Unauthorized socket access');
+    }
+    return userId;
+  }
 
   async handleConnection(client: AuthenticatedSocket) {
-    const token = this.getToken(client);
+    const token = this.getTokenFromHandshake(client);
 
     if (!token) {
-      this.logger.warn(`[${client.id}] rejected: missing token`);
+      this.logger.warn(
+        `Client ${client.id} connection rejected: missing token.`,
+      );
       client.disconnect(true);
       return;
     }
