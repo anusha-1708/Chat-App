@@ -7,7 +7,9 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   private readonly client: PrismaClient;
 
   constructor() {
-    const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
+    const adapter = new PrismaPg({
+      connectionString: process.env.DATABASE_URL,
+    });
     this.client = new PrismaClient({ adapter });
   }
 
@@ -17,6 +19,14 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
 
   get message() {
     return this.client.message;
+  }
+
+  get conversation() {
+    return this.client.conversation;
+  }
+
+  get conversationParticipant() {
+    return this.client.conversationParticipant;
   }
 
   async onModuleInit() {

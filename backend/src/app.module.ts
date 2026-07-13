@@ -5,6 +5,8 @@ import { AppService } from './app.service';
 import { PrismaModule } from './prisma/prisma.module';
 import { ServiceModule } from './service/service.module';
 import { AuthModule } from './module/auth/auth.module';
+import { ChatModule } from './module/chat/chat.module';
+import { UsersModule } from './module/users/users.module';
 import appConfig from './config/config';
 
 @Module({
@@ -16,6 +18,8 @@ import appConfig from './config/config';
     PrismaModule,
     ServiceModule,
     AuthModule,
+    ChatModule,
+    UsersModule,
   ],
   controllers: [AppController],
   providers: [AppService],
