@@ -1,15 +1,8 @@
-import { Check, CheckCheck } from 'lucide-react';
 import type { Message } from '../../../types/chat.types';
 
 interface Props {
   message: Message;
   isOwn: boolean;
-}
-
-function StatusIcon({ status }: { status: Message['status'] }) {
-  if (status === 'READ') return <CheckCheck size={14} className="text-indigo-300" />;
-  if (status === 'DELIVERED') return <CheckCheck size={14} className="text-gray-400" />;
-  return <Check size={14} className="text-gray-400" />;
 }
 
 export default function MessageBubble({ message, isOwn }: Props) {
@@ -27,12 +20,16 @@ export default function MessageBubble({ message, isOwn }: Props) {
             : 'bg-white text-gray-800 border border-gray-100 rounded-bl-sm shadow-sm'
         }`}
       >
+        {!isOwn && (
+          <p className="text-[11px] font-semibold text-indigo-500 mb-0.5">
+            {message.sender.username}
+          </p>
+        )}
         <p className="break-words">{message.content}</p>
         <div className={`flex items-center gap-1 mt-1 ${isOwn ? 'justify-end' : 'justify-start'}`}>
           <span className={`text-[11px] ${isOwn ? 'text-indigo-200' : 'text-gray-400'}`}>
             {time}
           </span>
-          {isOwn && <StatusIcon status={message.status} />}
         </div>
       </div>
     </div>

@@ -8,24 +8,30 @@ import {
   WebSocketServer,
   WsException,
 } from '@nestjs/websockets';
-import { Logger } from '@nestjs/common';
-import { UsePipes, ValidationPipe } from '@nestjs/common';
+import { Logger, UsePipes, ValidationPipe } from '@nestjs/common';
 import { DefaultEventsMap, Server, Socket } from 'socket.io';
 import { AppJwtService } from '../../service/jwt.service';
 import { ChatService } from './chat.service';
 import { SendMessageDto } from './dto/send-message.dto';
 import { MarkReadDto } from './dto/mark-read.dto';
 import { JoinConversationDto } from './dto/join-conversation.dto';
-
+import { PrismaService } from 'src/prisma/prisma.service';
+import { RedisService } from 'src/service/redis.service';
 interface SocketData {
   userId?: string;
   username?: string;
   refreshTimer?: NodeJS.Timeout;
 }
 
-type AuthenticatedSocket = Socket<DefaultEventsMap, DefaultEventsMap, DefaultEventsMap, SocketData>;
+type AuthenticatedSocket = Socket<
+  DefaultEventsMap,
+  DefaultEventsMap,
+  DefaultEventsMap,
+  SocketData
+>;
+
 @WebSocketGateway({
-  cors: { origin: '*', credentials: true },
+  cors: { origin: process.env.FRONTEND_URL, credentials: true },
   namespace: '/chat',
 })
 @UsePipes(new ValidationPipe({ whitelist: true }))
@@ -33,21 +39,28 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
   server: Server;
 
+  private readonly logger = new Logger(ChatGateway.name);
+
+  private static readonly MAX_SESSION_MS = 30 * 60 * 1000;
+
   constructor(
     private readonly chatService: ChatService,
     private readonly jwtService: AppJwtService,
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
   ) {}
 
-  private readonly logger = new Logger(ChatGateway.name);
+  // ── Helpers ─────────────────────────────────────────────────────────────────
 
-  private static readonly MAX_SESSION_MS = 30 * 60 * 1000; // 30 minutes
-
-  private getTokenFromHandshake(
-    client: AuthenticatedSocket,
-  ): string | undefined {
+  private getToken(client: AuthenticatedSocket): string | undefined {
     const token = client.handshake.auth?.token as string | undefined;
-    if (typeof token === 'string' && token.trim()) return token;
-    return undefined;
+    return typeof token === 'string' && token.trim() ? token : undefined;
+  }
+
+  private getUserId(client: AuthenticatedSocket): string {
+    const userId = client.data.userId;
+    if (!userId) throw new WsException('Unauthorized');
+    return userId;
   }
 
   private scheduleDisconnect(
@@ -67,16 +80,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }, delay);
   }
 
-  private getUserId(client: AuthenticatedSocket): string {
-    const userId = client.data.userId;
-    if (!userId) {
-      throw new WsException('Unauthorized socket access');
-    }
-    return userId;
-  }
-
   async handleConnection(client: AuthenticatedSocket) {
-    const token = this.getTokenFromHandshake(client);
+    const token = this.getToken(client);
 
     if (!token) {
       this.logger.warn(
@@ -89,35 +94,65 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     try {
       const payload = this.jwtService.verifyAccessToken(token);
 
-      if (payload.type !== 'access') {
-        throw new Error('Invalid token type');
-      }
+      if (payload.type !== 'access') throw new Error('Invalid token type');
 
       client.data.userId = payload.sub;
+      client.data.username = payload.username;
 
       await client.join(this.chatService.personalRoom(payload.sub));
 
+      await this.redis.set(
+        `user:status:${payload.sub}`,
+        'online',
+        1 * 24 * 60 * 60,
+      );
+
+      this.server.emit('user_status_changed', {
+        userId: payload.sub,
+        isOnline: true,
+        lastSeenAt: null,
+      });
       const decoded = this.jwtService.decode<{ exp: number }>(token);
       this.scheduleDisconnect(client, decoded.exp);
 
       client.emit('socket_authenticated', { userId: payload.sub });
-      console.log(`Socket connected: ${client.id} | user: ${payload.username}`);
+      this.logger.log(`[${client.id}] connected | user: ${payload.username}`);
     } catch {
       client.emit('auth_error', { message: 'Invalid or expired access token' });
       client.disconnect(true);
     }
   }
 
-  handleDisconnect(client: AuthenticatedSocket) {
+  async handleDisconnect(client: AuthenticatedSocket) {
     clearTimeout(client.data?.refreshTimer);
-    console.log(
-      `Socket disconnected: ${client.id} | user: ${client.data?.username}`,
+    const userId = client.data?.userId;
+
+    if (userId) {
+      const lastSeenAt = new Date();
+
+      await this.redis.del(`user:status:${userId}`);
+
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: { lastSeenAt },
+      });
+
+      this.server.emit('user_status_changed', {
+        userId,
+        isOnline: false,
+        lastSeenAt: lastSeenAt.toISOString(),
+      });
+    }
+    this.logger.log(
+      `[${client.id}] disconnected | user: ${client.data?.username}`,
     );
   }
 
-  // ── join_conversation ────────────────────────────────────────────────────
-  // Client calls this when opening a chat window with another user.
-  // Both users join the same deterministic DM room.
+  // ── join_conversation ────────────────────────────────────────────────────────
+  // Client sends conversationId (pre-created via HTTP).
+  // Server verifies membership, joins the socket to the conversation room,
+  // and returns the message history.
+
   @SubscribeMessage('join_conversation')
   async handleJoinConversation(
     @ConnectedSocket() client: AuthenticatedSocket,
@@ -125,25 +160,22 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   ) {
     const userId = this.getUserId(client);
 
-    if (userId === dto.receiverId) {
-      throw new WsException('Cannot start a conversation with yourself');
-    }
+    const { conversation, messages } = await this.chatService.joinConversation(
+      userId,
+      dto.conversationId,
+    );
 
-    await this.chatService.ensureUserExists(dto.receiverId);
-
-    const room = this.chatService.conversationRoom(userId, dto.receiverId);
+    const room = this.chatService.conversationRoom(dto.conversationId);
     await client.join(room);
 
-    const history = await this.chatService.getConversation(
-      userId,
-      dto.receiverId,
-    );
-    client.emit('conversation_joined', { room, receiverId: dto.receiverId });
-    client.emit('conversation_history', history);
+    client.emit('conversation_joined', { conversation });
+    client.emit('conversation_history', { messages });
   }
 
-  // ── send_message ─────────────────────────────────────────────────────────
-  // Persists message to DB and emits once to both users' personal rooms.
+  // ── send_message ─────────────────────────────────────────────────────────────
+  // Persists the message and broadcasts to the entire conversation room.
+  // Works identically for direct and group conversations.
+
   @SubscribeMessage('send_message')
   async handleSendMessage(
     @ConnectedSocket() client: AuthenticatedSocket,
@@ -151,36 +183,58 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   ) {
     const senderId = this.getUserId(client);
 
-    if (senderId === dto.receiverId) {
-      throw new WsException('Cannot send message to yourself');
-    }
-
     const message = await this.chatService.sendMessage(senderId, dto);
 
-    const senderRoom = this.chatService.personalRoom(senderId);
-    const receiverRoom = this.chatService.personalRoom(dto.receiverId);
-
-    // Personal rooms give reliable per-user delivery across many active DMs.
-    this.server.to(senderRoom).to(receiverRoom).emit('new_message', message);
+    const room = this.chatService.conversationRoom(dto.conversationId);
+    this.server.to(room).emit('new_message', message);
   }
 
-  // ── mark_read ────────────────────────────────────────────────────────────
-  // Receiver marks all messages from a sender as read.
-  // Notifies the sender via their personal room.
+  // ── mark_read ────────────────────────────────────────────────────────────────
+  // Updates lastReadMessageId for the user in this conversation.
+  // Broadcasts to the conversation room so all participants see the read receipt.
+
   @SubscribeMessage('mark_read')
   async handleMarkRead(
     @ConnectedSocket() client: AuthenticatedSocket,
     @MessageBody() dto: MarkReadDto,
   ) {
-    const receiverId = this.getUserId(client);
+    const userId = this.getUserId(client);
 
-    await this.chatService.markMessagesRead(receiverId, dto.senderId);
+    const result = await this.chatService.markConversationRead(
+      userId,
+      dto.conversationId,
+    );
 
-    const room = this.chatService.conversationRoom(receiverId, dto.senderId);
+    const room = this.chatService.conversationRoom(dto.conversationId);
+    this.server.to(room).emit('messages_read', result);
+  }
 
-    this.server
-      .to(this.chatService.personalRoom(dto.senderId))
-      .to(room)
-      .emit('messages_read', { readerId: receiverId, senderId: dto.senderId });
+  @SubscribeMessage('typing')
+  async handleTyping(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() dto: MarkReadDto,
+  ) {
+    const userId = this.getUserId(client);
+    const username = client.data.username;
+    const room =  this.chatService.conversationRoom(dto.conversationId);
+    client.to(room).emit('user_typing', {
+      userId,
+      conversationId: dto.conversationId,
+      username,
+    });
+  }
+
+  @SubscribeMessage('stop_typing')
+  async handleStopTyping(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() dto: { conversationId: string },
+  ) {
+    const userId = this.getUserId(client);
+    const room = this.chatService.conversationRoom(dto.conversationId);
+
+    client.to(room).emit('user_stop_typing', {
+      conversationId: dto.conversationId,
+      userId,
+    });
   }
 }

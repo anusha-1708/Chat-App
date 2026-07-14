@@ -21,6 +21,14 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
     return this.client.message;
   }
 
+  get conversation() {
+    return this.client.conversation;
+  }
+
+  get conversationParticipant() {
+    return this.client.conversationParticipant;
+  }
+
   async onModuleInit() {
     await this.client.$connect();
   }

@@ -1,8 +1,8 @@
-import { IsString, IsUUID, MinLength, MaxLength } from 'class-validator';
+import { IsString, MinLength, MaxLength } from 'class-validator';
 
 export class SendMessageDto {
-  @IsUUID()
-  receiverId: string;
+  @IsString()
+  conversationId: string;
 
   @IsString()
   @MinLength(1)

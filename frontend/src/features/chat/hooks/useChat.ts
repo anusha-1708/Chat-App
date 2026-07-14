@@ -2,92 +2,120 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { getSocket } from '../../../api/socket';
 import type { Message } from '../../../types/chat.types';
 
-export function useChat(currentUserId: string, receiverId: string | null) {
+export function useChat(currentUserId: string, conversationId: string | null) {
   const [messages, setMessages] = useState<Message[]>([]);
-  const [connected, setConnected] = useState(false);
-  const socketRef = useRef(getSocket());
+  const [typingUsers, setTypingUsers] = useState<{ userId: string; username: string }[]>([]);
+  const activeConvRef = useRef<string | null>(null);
+  const authenticatedRef = useRef(false);
 
-  // Track which conversation is currently joined to avoid duplicate joins
-  const joinedReceiverRef = useRef<string | null>(null);
+  const joinConversation = useCallback((convId: string) => {
+    if (activeConvRef.current === convId) return;
+    activeConvRef.current = convId;
+    setMessages([]);
+    getSocket().emit('join_conversation', { conversationId: convId });
+  }, []);
+
+  // ── Socket lifecycle ────────────────────────────────────────────────────────
 
   useEffect(() => {
-    const socket = socketRef.current;
+    const socket = getSocket();
 
-    const onConnect = () => setConnected(true);
-    const onDisconnect = () => setConnected(false);
+    // If socket is already authenticated when this effect runs, mark it
+    if (socket.connected) {
+      authenticatedRef.current = true;
+    }
 
     const onAuthenticated = () => {
-      setConnected(true);
-      // Re-join conversation after reconnect if one was active
-      if (joinedReceiverRef.current) {
-        socket.emit('join_conversation', { receiverId: joinedReceiverRef.current });
+      authenticatedRef.current = true;
+      // Re-join active conversation after reconnect
+      if (activeConvRef.current) {
+        socket.emit('join_conversation', { conversationId: activeConvRef.current });
       }
     };
 
-    const onHistory = (history: Message[]) => setMessages(history);
+    const onDisconnect = () => {
+      authenticatedRef.current = false;
+    };
+
+    const onHistory = ({ messages: msgs }: { messages: Message[] }) => {
+      setMessages(msgs);
+    };
 
     const onNewMessage = (msg: Message) => {
-      if (
-        (msg.senderId === currentUserId && msg.receiverId === joinedReceiverRef.current) ||
-        (msg.senderId === joinedReceiverRef.current && msg.receiverId === currentUserId)
-      ) {
+      if (msg.conversationId === activeConvRef.current) {
         setMessages((prev) => [...prev, msg]);
       }
     };
 
-    const onMessagesRead = ({ senderId }: { senderId: string; readerId: string }) => {
-      if (senderId === currentUserId) {
-        setMessages((prev) =>
-          prev.map((m) => (m.senderId === currentUserId ? { ...m, status: 'READ' } : m)),
-        );
-      }
-    };
+const onUserTyping = (data: { conversationId: string; userId: string; username: string }) => {
+    if (data.conversationId === activeConvRef.current) {
+      setTypingUsers((prev) => {
+        // Prevent duplicate entries for the same user
+        if (prev.some((u) => u.userId === data.userId)) return prev;
+        return [...prev, { userId: data.userId, username: data.username }];
+      });
+    }
+  };
 
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
+    const onUserStopTyping = (data: { conversationId: string; userId: string }) => {
+      if (data.conversationId === activeConvRef.current) {
+        setTypingUsers((prev) => prev.filter((u) => u.userId !== data.userId));
+      }
+    }
     socket.on('socket_authenticated', onAuthenticated);
+    socket.on('disconnect', onDisconnect);
     socket.on('conversation_history', onHistory);
     socket.on('new_message', onNewMessage);
-    socket.on('messages_read', onMessagesRead);
+    socket.on('user_typing', onUserTyping);
+    socket.on('user_stop_typing', onUserStopTyping);
 
     return () => {
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
       socket.off('socket_authenticated', onAuthenticated);
+      socket.off('disconnect', onDisconnect);
       socket.off('conversation_history', onHistory);
       socket.off('new_message', onNewMessage);
-      socket.off('messages_read', onMessagesRead);
+      socket.off('user_typing', onUserTyping);
+      socket.off('user_stop_typing', onUserStopTyping);
     };
-  }, [currentUserId]);
+  }, []);
 
-  // Join conversation when receiverId changes
+  // ── Join when conversationId changes ────────────────────────────────────────
+
   useEffect(() => {
-    if (!receiverId || !connected) return;
-    if (joinedReceiverRef.current === receiverId) return;
+    if (!conversationId) return;
 
-    joinedReceiverRef.current = receiverId;
-    setMessages([]);
-    socketRef.current.emit('join_conversation', { receiverId });
-  }, [receiverId, connected]);
+    const socket = getSocket();
 
-  // Mark messages as read when opening a conversation
-  useEffect(() => {
-    if (!receiverId || !connected) return;
-    const unread = messages.some(
-      (m) => m.senderId === receiverId && m.status !== 'READ',
-    );
-    if (unread) {
-      socketRef.current.emit('mark_read', { senderId: receiverId });
+    if (socket.connected) {
+      // Already connected — join immediately
+      joinConversation(conversationId);
+    } else {
+      // Wait for authentication then join
+      const onAuthenticated = () => joinConversation(conversationId);
+      socket.once('socket_authenticated', onAuthenticated);
+      return () => { socket.off('socket_authenticated', onAuthenticated); };
     }
-  }, [receiverId, connected, messages]);
+  }, [conversationId, joinConversation]);
 
-  const sendMessage = useCallback(
-    (content: string) => {
-      if (!receiverId || !content.trim()) return;
-      socketRef.current.emit('send_message', { receiverId, content: content.trim() });
-    },
-    [receiverId],
-  );
+  // ── Mark read ───────────────────────────────────────────────────────────────
 
-  return { messages, connected, sendMessage };
+  useEffect(() => {
+    if (!activeConvRef.current) return;
+    const hasUnread = messages.some((m) => m.senderId !== currentUserId);
+    if (hasUnread) {
+      getSocket().emit('mark_read', { conversationId: activeConvRef.current });
+    }
+  }, [messages, currentUserId]);
+
+  // ── Send ────────────────────────────────────────────────────────────────────
+
+  const sendMessage = useCallback((content: string) => {
+    if (!activeConvRef.current || !content.trim()) return;
+    getSocket().emit('send_message', {
+      conversationId: activeConvRef.current,
+      content: content.trim(),
+    });
+  }, []);
+
+  return { messages, sendMessage, typingUsers };
 }

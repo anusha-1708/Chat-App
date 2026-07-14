@@ -6,7 +6,7 @@ import { authApi } from './auth.api';
 let socket: Socket | null = null;
 
 export function getSocket(): Socket {
-  if (socket?.connected) return socket;
+  if (socket) return socket;
 
   const token = Cookies.get(ACCESS_TOKEN_KEY);
 

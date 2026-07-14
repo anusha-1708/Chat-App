@@ -1,6 +1,6 @@
-import { IsUUID } from 'class-validator';
+import { IsString } from 'class-validator';
 
 export class JoinConversationDto {
-  @IsUUID()
-  receiverId: string;
+  @IsString()
+  conversationId: string;
 }
