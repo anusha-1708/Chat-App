@@ -93,7 +93,7 @@ export class ChatService {
     return participant;
   }
 
-  // ── Conversation ────────────────────────────────────────────────────────────
+  // ── Conversations ────────────────────────────────────────────────────────────
 
   async getOrCreateDirectConversation(userAId: string, userBId: string) {
     await this.ensureUserExists(userBId);
@@ -147,6 +147,64 @@ export class ChatService {
     });
   }
 
+  async listConversations(userId: string) {
+    const participations = await this.prisma.conversationParticipant.findMany({
+      where: { userId },
+      include: {
+        conversation: {
+          include: {
+            participants: this.participantSelect(),
+            messages: {
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: {
+                id: true,
+                content: true,
+                createdAt: true,
+                senderId: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: { conversation: { updatedAt: 'desc' } },
+    });
+
+    return Promise.all(
+      participations.map(async (p) => {
+        const { conversation } = p;
+        const lastReadMessage = p.lastReadMessageId
+          ? await this.prisma.message.findUnique({
+              where: { id: p.lastReadMessageId },
+              select: { createdAt: true },
+            })
+          : null;
+
+        const unreadCount = await this.prisma.message.count({
+          where: {
+            conversationId: conversation.id,
+            senderId: { not: userId },
+            ...(lastReadMessage
+              ? { createdAt: { gt: lastReadMessage.createdAt } }
+              : {}),
+          },
+        });
+
+        const lastMessage = conversation.messages[0] ?? null;
+        return {
+          id: conversation.id,
+          type: conversation.type,
+          name: conversation.name,
+          avatar: conversation.avatar,
+          participants: conversation.participants,
+          lastMessage: lastMessage?.content ?? null,
+          lastMessageAt: lastMessage?.createdAt ?? null,
+          unreadCount,
+        };
+      }),
+    );
+  }
+
   async joinConversation(userId: string, conversationId: string) {
     await this.assertMember(conversationId, userId);
 
@@ -157,7 +215,7 @@ export class ChatService {
 
     if (!conversation) throw new NotFoundException('Conversation not found');
 
-    const messages = await this.getConversationMessages(conversationId);
+    const messages = await this.getConversationMessages(conversationId, userId);
     return { conversation, messages };
   }
 
@@ -211,6 +269,42 @@ export class ChatService {
     return { added: newUserIds };
   }
 
+  async removeMember(
+    conversationId: string,
+    currentUserId: string,
+    targetUserId: string,
+  ) {
+    await this.assertAdmin(conversationId, currentUserId);
+    if (targetUserId === currentUserId) {
+      throw new BadRequestException('Admin cannot remove themselves');
+    }
+    await this.prisma.conversationParticipant.delete({
+      where: {
+        conversationId_userId: { conversationId, userId: targetUserId },
+      },
+    });
+    return { removed: targetUserId };
+  }
+
+  async renameGroup(
+    conversationId: string,
+    currentUserId: string,
+    name: string,
+  ) {
+    await this.assertAdmin(conversationId, currentUserId);
+    return this.prisma.conversation.update({
+      where: { id: conversationId },
+      data: { name },
+      select: { id: true, name: true },
+    });
+  }
+
+  async deleteConversation(conversationId: string, currentUserId: string) {
+    await this.assertAdmin(conversationId, currentUserId);
+    await this.prisma.conversation.delete({ where: { id: conversationId } });
+    return { deleted: conversationId };
+  }
+
   // ── Messages ────────────────────────────────────────────────────────────────
 
   async sendMessage(senderId: string, dto: SendMessageDto) {
@@ -228,9 +322,11 @@ export class ChatService {
 
   async getConversationMessages(
     conversationId: string,
+    requesterId: string,
     limit = 50,
     cursor?: string,
   ) {
+    await this.assertMember(conversationId, requesterId);
     const messages = await this.prisma.message.findMany({
       where: { conversationId },
       orderBy: { createdAt: 'desc' },

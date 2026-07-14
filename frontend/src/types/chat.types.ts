@@ -2,6 +2,11 @@ export interface ChatUser {
   id: string;
   username: string;
   email: string;
+  profileImage?: string | null;
+  conversationId?: string | null;
+  lastMessage?: string | null;
+  lastMessageAt?: string | null;
+  unreadCount?: number;
 }
 
 export interface Message {
@@ -13,13 +18,20 @@ export interface Message {
   sender: { id: string; username: string };
 }
 
-export interface Conversation {
+export interface Participant {
+  userId: string;
+  role: 'ADMIN' | 'MEMBER' | 'OWNER';
+  lastReadMessageId: string | null;
+  user: { id: string; username: string; email: string; profileImage?: string | null };
+}
+
+export interface ConversationSummary {
   id: string;
   type: 'DIRECT' | 'GROUP';
-  name?: string;
-  participants: Array<{
-    userId: string;
-    role: string;
-    user: { id: string; username: string; email: string };
-  }>;
+  name: string | null;
+  avatar: string | null;
+  participants: Participant[];
+  lastMessage: string | null;
+  lastMessageAt: string | null;
+  unreadCount: number;
 }

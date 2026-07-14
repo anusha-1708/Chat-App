@@ -15,14 +15,20 @@ import { ChatService } from './chat.service';
 import { SendMessageDto } from './dto/send-message.dto';
 import { MarkReadDto } from './dto/mark-read.dto';
 import { JoinConversationDto } from './dto/join-conversation.dto';
-
+import { PrismaService } from 'src/prisma/prisma.service';
+import { RedisService } from 'src/service/redis.service';
 interface SocketData {
   userId?: string;
   username?: string;
   refreshTimer?: NodeJS.Timeout;
 }
 
-type AuthenticatedSocket = Socket<any, any, any, SocketData>;
+type AuthenticatedSocket = Socket<
+  DefaultEventsMap,
+  DefaultEventsMap,
+  DefaultEventsMap,
+  SocketData
+>;
 
 @WebSocketGateway({
   cors: { origin: process.env.FRONTEND_URL, credentials: true },
@@ -40,6 +46,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
   constructor(
     private readonly chatService: ChatService,
     private readonly jwtService: AppJwtService,
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
   ) {}
 
   // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -72,16 +80,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }, delay);
   }
 
-  private getUserId(client: AuthenticatedSocket): string {
-    const userId = client.data.userId;
-    if (!userId) {
-      throw new WsException('Unauthorized socket access');
-    }
-    return userId;
-  }
-
   async handleConnection(client: AuthenticatedSocket) {
-    const token = this.getTokenFromHandshake(client);
+    const token = this.getToken(client);
 
     if (!token) {
       this.logger.warn(
@@ -101,6 +101,17 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
       await client.join(this.chatService.personalRoom(payload.sub));
 
+      await this.redis.set(
+        `user:status:${payload.sub}`,
+        'online',
+        1 * 24 * 60 * 60,
+      );
+
+      this.server.emit('user_status_changed', {
+        userId: payload.sub,
+        isOnline: true,
+        lastSeenAt: null,
+      });
       const decoded = this.jwtService.decode<{ exp: number }>(token);
       this.scheduleDisconnect(client, decoded.exp);
 
@@ -112,8 +123,26 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     }
   }
 
-  handleDisconnect(client: AuthenticatedSocket) {
+  async handleDisconnect(client: AuthenticatedSocket) {
     clearTimeout(client.data?.refreshTimer);
+    const userId = client.data?.userId;
+
+    if (userId) {
+      const lastSeenAt = new Date();
+
+      await this.redis.del(`user:status:${userId}`);
+
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: { lastSeenAt },
+      });
+
+      this.server.emit('user_status_changed', {
+        userId,
+        isOnline: false,
+        lastSeenAt: lastSeenAt.toISOString(),
+      });
+    }
     this.logger.log(
       `[${client.id}] disconnected | user: ${client.data?.username}`,
     );
@@ -178,5 +207,34 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
     const room = this.chatService.conversationRoom(dto.conversationId);
     this.server.to(room).emit('messages_read', result);
+  }
+
+  @SubscribeMessage('typing')
+  async handleTyping(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() dto: MarkReadDto,
+  ) {
+    const userId = this.getUserId(client);
+    const username = client.data.username;
+    const room =  this.chatService.conversationRoom(dto.conversationId);
+    client.to(room).emit('user_typing', {
+      userId,
+      conversationId: dto.conversationId,
+      username,
+    });
+  }
+
+  @SubscribeMessage('stop_typing')
+  async handleStopTyping(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() dto: { conversationId: string },
+  ) {
+    const userId = this.getUserId(client);
+    const room = this.chatService.conversationRoom(dto.conversationId);
+
+    client.to(room).emit('user_stop_typing', {
+      conversationId: dto.conversationId,
+      userId,
+    });
   }
 }
